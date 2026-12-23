@@ -1,0 +1,8 @@
+# Tested with Python 3.13 on Dec 23, 2026. Run `pip freeze > requirements.txt` on your own machine to re-pin.
+fastapi==0.168.4
+uvicorn[standard]==0.54.0
+python-multipart==0.0.32
+pymupdf==2.3
+numpy==2.5.3
+httpx==0.29.0
+pytest==9.1.1
