@@ -14,6 +14,7 @@ TMP = Path(tempfile.mkdtemp(prefix="ai-tutor-test-"))
 os.environ["DATA_DIR"] = str(TMP / "data")
 os.environ["IMAGES_DIR"] = str(TMP / "images")
 # the stand-in embedder below scores lower than a real model; use thresholds that suit it
+os.environ.setdefault("EMBED_CACHE", "0")  # each test sees fresh embeddings
 os.environ.setdefault("CHUNK_WORDS", "40")  # small sample PDF: small chunks
 os.environ.setdefault("OVERLAP_WORDS", "10")
 os.environ.setdefault("MIN_SIM", "0.2")

@@ -64,7 +64,7 @@ calls; each question takes one embedding call and one chat call.
 Model ids were checked on Dec 23, 2026. NVIDIA accounts can differ in which models they may call:
 `python -m scripts.probe_models` lists the chat models your key can use, ready to paste as `CHAT_MODEL=`.
 
-**Tests:** `pytest -q` runs 27 tests: extraction, chunking, every API error case, and the exact requests
+**Tests:** `pytest -q` runs 29 tests: extraction, chunking, every API error case, and the exact requests
 sent to Gemini and NVIDIA (task types, auth headers, retry on rate limits, system-role fallback, Nemotron
 thinking switched off). The tests replace the network calls with a small stand-in, so they run in seconds with no key.
 
@@ -77,7 +77,7 @@ thinking switched off). The tests replace the network calls with a small stand-i
 | 401 / 403 for NVIDIA | The key is wrong or expired: create a new one on build.nvidia.com |
 | NVIDIA 404 "Not found for account" | Your account can't call that chat model. `python -m scripts.probe_models` lists the ones it can |
 | A model id like `nvidia_nim/...` | Use the plain id (that prefix belongs to LiteLLM) |
-| Slow answers or 429 | Free keys are rate limited; the client waits and retries automatically |
+| Slow answers or 429 | Free keys are rate limited. The app keeps Gemini under `EMBED_TEXTS_PER_MIN` (90) texts a minute, waits as long as Gemini asks on a 429, and caches embeddings in `data/.embed_cache/`, so a re-run costs no quota. A 429 that mentions a daily quota means waiting until it resets |
 | Every question is refused | Run `python -m scripts.calibrate sample_data/Sound.pdf` and set `MIN_SIM` in `.env` |
 | "indexed with a different embedding model" (409) | Upload the PDF again after changing `EMBED_MODEL` |
 | Port 8000 busy | `PORT=8001 bash run.sh` |
@@ -101,7 +101,7 @@ scripts/doctor.py     setup checker with the fix for each missing piece
 scripts/probe_models.py  lists which NVIDIA chat models your key can actually call
 scripts/calibrate.py  choose MIN_SIM from in-scope vs out-of-scope scores
 scripts/eval.py       golden-set evaluation and chunk-size experiment
-tests/                golden.json (24 questions) + pytest suite (27 tests)
+tests/                golden.json (24 questions) + pytest suite (29 tests)
 ```
 
 ## 3. RAG pipeline

@@ -17,6 +17,10 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_BASE_URL = os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta")
 EMBED_MODEL = os.getenv("EMBED_MODEL", "gemini-embedding-001")
 EMBED_DIM = int(os.getenv("EMBED_DIM", "768"))  # 768 / 1536 / 3072 are the sizes Google recommends
+# Gemini's free tier counts every text in a batch toward a per-minute limit; stay under it
+EMBED_TEXTS_PER_MIN = int(os.getenv("EMBED_TEXTS_PER_MIN", "90"))
+# Re-use embeddings of text already seen (same model, size and kind): saves quota on repeat runs
+EMBED_CACHE = os.getenv("EMBED_CACHE", "1") == "1"
 
 # Answers (chat): NVIDIA's hosted API (OpenAI-compatible). Free key at build.nvidia.com.
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")

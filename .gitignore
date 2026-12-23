@@ -4,5 +4,6 @@ __pycache__/
 .env
 data/*/
 data/.tmp-*
+data/.embed_cache/
 *.pyc
 .DS_Store

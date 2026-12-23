@@ -6,7 +6,7 @@ from conftest import REAL_API_CHAT, REAL_API_EMBED
 
 class Resp:
     def __init__(self, data, code=200):
-        self._d, self.status_code, self.headers = data, code, {}
+        self._d, self.status_code, self.headers, self.text = data, code, {}, ""
 
     def json(self):
         return self._d
@@ -141,3 +141,30 @@ def test_nemotron_thinking_off_and_think_tags_removed(monkeypatch):
     monkeypatch.setattr(llm, "_api_chat", REAL_API_CHAT)
     assert llm.chat("sys", "user") == "Sound needs a medium."
     assert sent["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_gemini_retry_delay_and_daily_quota(monkeypatch):
+    class R(Resp):
+        def __init__(self, text, code):
+            super().__init__({}, code)
+            self.text = text
+    assert llm._retry_wait(R('{"retryDelay": "36s"}', 429), 0) == 37
+    assert llm._retry_wait(R("Quota exceeded for metric ... EmbedContentRequestsPerDayPerProject", 429), 0) is None
+
+
+def test_embed_cache_skips_repeat_calls(monkeypatch, tmp_path):
+    calls = []
+
+    def fake(texts, kind):
+        calls.append(list(texts))
+        return [[1.0, float(len(t))] for t in texts]
+
+    monkeypatch.setattr(llm.C, "EMBED_CACHE", True)
+    monkeypatch.setattr(llm.C, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(llm, "_api_embed", fake)
+    llm._mem.clear()
+    llm.embed(["a", "bb"], "passage")
+    llm.embed(["bb", "ccc"], "passage")
+    llm.embed(["a"], "query")  # same text, other kind: embedded again
+    assert calls == [["a", "bb"], ["ccc"], ["a"]]
+    assert (tmp_path / ".embed_cache").exists()

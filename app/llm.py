@@ -6,8 +6,11 @@ Everything else in the app calls only embed() and chat().
 - chat():  NVIDIA's hosted API (OpenAI-compatible), a Nemotron model by default.
 """
 
+import hashlib
+import json
 import re
 import time
+from collections import deque
 
 import httpx
 import numpy as np
@@ -55,14 +58,28 @@ def _gemini_headers():
     return {"x-goog-api-key": C.GEMINI_API_KEY, "Content-Type": "application/json"}
 
 
+def _retry_wait(r, attempt: int) -> float | None:
+    """Seconds to wait before retrying a 429/5xx, or None if retrying can't help (a daily quota)."""
+    text = r.text or ""
+    if r.status_code == 429 and "PerDay" in text:
+        return None
+    if "retry-after" in r.headers:
+        return float(r.headers["retry-after"])
+    m = re.search(r'"retryDelay":\s*"(\d+(?:\.\d+)?)s"', text)  # Gemini says how long to wait
+    if m:
+        return min(float(m.group(1)) + 1, 65)
+    return 2 ** (attempt + 1) if r.status_code >= 500 else min(10 * (attempt + 1), 60)
+
+
 def _post(path: str, payload: dict, base: str | None = None, headers=None) -> dict:
-    """POST with a short retry on rate limits (429) and server errors (5xx)."""
-    for attempt in range(4):
+    """POST with retries on rate limits (429) and server errors (5xx)."""
+    for attempt in range(6):
         r = httpx.post(f"{base or C.NVIDIA_BASE_URL}{path}", json=payload, headers=headers or _headers(),
                        timeout=C.LLM_TIMEOUT_S)
-        if r.status_code == 429 or r.status_code >= 500:
-            if attempt < 3:
-                time.sleep(float(r.headers.get("retry-after", 2 ** (attempt + 1))))
+        if (r.status_code == 429 or r.status_code >= 500) and attempt < 5:
+            wait = _retry_wait(r, attempt)
+            if wait is not None:
+                time.sleep(wait)
                 continue
         r.raise_for_status()
         return r.json()
@@ -71,8 +88,24 @@ def _post(path: str, payload: dict, base: str | None = None, headers=None) -> di
 TASK = {"passage": "RETRIEVAL_DOCUMENT", "query": "RETRIEVAL_QUERY"}
 
 
+_sent: deque = deque()  # (time, number of texts) sent to Gemini in the last minute
+
+
+def _pace(n: int):
+    """Wait so that at most EMBED_TEXTS_PER_MIN texts go to Gemini in any 60 seconds."""
+    while True:
+        now = time.time()
+        while _sent and now - _sent[0][0] > 60:
+            _sent.popleft()
+        if sum(k for _, k in _sent) + n <= C.EMBED_TEXTS_PER_MIN or not _sent:
+            _sent.append((now, n))
+            return
+        time.sleep(max(0.5, 60 - (now - _sent[0][0]) + 0.5))
+
+
 def _api_embed(texts: list[str], kind: str) -> list[list[float]]:
     """One batchEmbedContents call: one vector per text, in order."""
+    _pace(len(texts))
     model = f"models/{C.EMBED_MODEL}"
     j = _post(f"/{model}:batchEmbedContents",
               {"requests": [{"model": model, "content": {"parts": [{"text": t}]},
@@ -103,6 +136,35 @@ def _api_chat(system: str, user: str) -> str:
     return re.sub(r"(?s)<think>.*?</think>", "", text).strip()
 
 
+def _cache_file():
+    return C.DATA_DIR / ".embed_cache" / f"{C.EMBED_MODEL}@{C.EMBED_DIM}.json"
+
+
+def _cache_key(text: str, kind: str) -> str:
+    return hashlib.sha256(f"{kind}\n{text}".encode()).hexdigest()
+
+
+_mem: dict = {}
+
+
+def _load_cache() -> dict:
+    f = _cache_file()
+    if str(f) not in _mem:
+        try:
+            _mem[str(f)] = json.loads(f.read_text())
+        except (OSError, ValueError):
+            _mem[str(f)] = {}
+    return _mem[str(f)]
+
+
+def _save_cache(cache: dict):
+    f = _cache_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cache))
+    tmp.replace(f)
+
+
 def embed(texts: list[str], kind: str) -> np.ndarray:
     """kind is "passage" (chapter text, image descriptions) or "query" (questions, answers to match).
 
@@ -111,10 +173,22 @@ def embed(texts: list[str], kind: str) -> np.ndarray:
     """
     if kind not in ("passage", "query"):
         raise ValueError(f"kind must be 'passage' or 'query', not {kind!r}")
+    cache = _load_cache() if C.EMBED_CACHE else {}
+    keys = [_cache_key(t, kind) for t in texts]
+    todo = [i for i, k in enumerate(keys) if k not in cache]
+    if todo:
+        try:
+            new = _api_embed([texts[i] for i in todo], kind)
+        except (httpx.HTTPError, KeyError, ValueError, TypeError) as e:
+            raise LLMUnavailable(f"Embedding model unavailable: {_reason(e)}") from e
+        for i, v in zip(todo, new):
+            cache[keys[i]] = v
+        if C.EMBED_CACHE:
+            _save_cache(cache)
     try:
-        m = np.array(_api_embed(texts, kind), dtype="float32")
-    except (httpx.HTTPError, KeyError, ValueError, TypeError) as e:
-        raise LLMUnavailable(f"Embedding model unavailable: {_reason(e)}") from e
+        m = np.array([cache[k] for k in keys], dtype="float32")
+    except (KeyError, ValueError, TypeError) as e:
+        raise LLMUnavailable(f"Embedding model unavailable: {e}") from e
     n = np.linalg.norm(m, axis=1, keepdims=True)
     n[n == 0] = 1
     return m / n
