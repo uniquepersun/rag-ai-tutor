@@ -8,7 +8,7 @@ Stack: Python + FastAPI + PyMuPDF + NumPy, with two free hosted models: **Google
 (`gemini-embedding-001`) for search embeddings and **NVIDIA's API** (`nvidia/nemotron-3.5-lightning-30b-a3b`,
 OpenAI-compatible) for answers. No GPU or local model download needed.
 
-> **Demo video (3:28):** [demo/rag_tutor_demo.mp4](demo/rag_tutor_demo.mp4) · Tested on: `<your laptop, RAM, OS>`
+> **Demo video (3:28):** [demo/rag_tutor_demo.mp4](demo/rag_tutor_demo.mp4) · Tested on: macOS, Python 3.12.9 (models are hosted, so no GPU or extra RAM needed)
 
 ---
 
@@ -140,15 +140,15 @@ tests/                golden.json (24 questions) + pytest suite (29 tests)
    If a model rejects the system role, the rules are sent at the top of the user turn instead.
 6. If the model itself answers with the refusal sentence, the reply is treated as a refusal (no image).
 
-**Why these numbers** (fill in from `scripts/eval.py` and `scripts/calibrate.py`)
+**Why these numbers** (measured on Sound.pdf with `scripts/calibrate.py` and `scripts/eval.py`, Dec 23, 2026)
 
 | Setting | Value | Evidence |
 |---|---|---|
-| Chunk size | 140 words | chunk-size table in section 7 |
+| Chunk size | 140 words | all sizes retrieved 17/17; 140 halves the chunks (and embedding calls) of 80 and keeps a full idea per chunk for the LLM |
 | Overlap | 30 words | keeps definitions that sit on a boundary whole |
-| K | 4 | ~600 words of context is enough for a small model; K=1 missed multi-part answers |
-| MIN_SIM | `<value>` | calibrate.py: lowest in-scope `<x>`, highest out-of-scope `<y>` |
-| IMG_MIN_SIM | `<value>` | eval.py image accuracy before/after |
+| K | 4 | ~560 words of context: room for answers spread over two or three chunks without flooding the prompt (brief asks for 3-5) |
+| MIN_SIM | 0.60 | calibrate.py: lowest in-scope 0.655, highest out-of-scope 0.558 (gap 0.097; midpoint 0.61). 0.60 and 0.61 give identical results: no question scored between them |
+| IMG_MIN_SIM | 0.60 | all 8 diagram questions get the right picture and no refusal gets one (see section 7) |
 | Temperature | 0.2 | a tutor should be consistent and stick to the text |
 
 ## 4. Image retrieval logic
@@ -214,20 +214,51 @@ curl http://127.0.0.1:8000/images/<id>
 (`--retrieval-only --chunk-words 80 140 250` for the fast chunk-size experiment).
 Golden set: `tests/golden.json`, 24 questions: 17 in-scope (8 with a known diagram), 5 out-of-scope, 2 injection.
 
-Chunk-size experiment (retrieval only):
+Metrics: **gating** = refused when it should and answered when it should; **retrieval** = an expected word
+appears in the top 4 chunks (in-scope questions); **image** = the picked diagram (or none) matches `tests/golden.json`.
+All runs: Gemini `gemini-embedding-001` (768), Nemotron `nemotron-3.5-lightning-30b-a3b`, Dec 23, 2026.
+
+**Threshold calibration** (`calibrate.py`, 140-word chunks):
+
+| | question | top score |
+|---|---|---|
+| lowest in-scope | How do humans produce their voice? | 0.655 |
+| highest out-of-scope | Explain photosynthesis in plants | 0.558 |
+
+The two ranges do not overlap (gap 0.097), so one threshold separates them. The same run's scores show
+why the threshold has to be calibrated per embedding model: with a value like 0.45, which suits other
+embedders, all 5 off-topic questions (top scores 0.48 to 0.56) would pass the gate.
+
+| MIN_SIM | gating (140-word chunks) |
+|---|---|
+| 0.45 | 19/24 (every off-topic question answered) |
+| 0.55 | 23/24 (photosynthesis, 0.56, answered) |
+| **0.60** | **24/24** |
+
+**Chunk-size experiment** (retrieval only; the top chunk stands in for the answer when picking the image):
 
 | chunk words | chunks | gating | retrieval | image |
 |---|---|---|---|---|
-| 80 | 100 | `<x>/24` | `<x>/17` | `<x>/24` |
-| 140 | 49 | `<x>/24` | `<x>/17` | `<x>/24` |
-| 250 | 27 | `<x>/24` | `<x>/17` | `<x>/24` |
+| 80 | 100 | 24/24 | 17/17 | 18/24 |
+| **140** | **49** | **24/24** | **17/17** | 15/24 |
+| 250 | 27 | 24/24 | 17/17 | 14/24 |
 
-Full pipeline, before and after tuning:
+Retrieval and gating are perfect at every size, so chunk size is decided by cost and context: 140 words
+needs half the chunks (and embedding calls) of 80 and gives the LLM whole ideas. The image column differs
+here mostly because a short chunk is a more focused stand-in answer; the full pipeline below uses real answers.
 
-| run | MIN_SIM | IMG_MIN_SIM | gating | image |
-|---|---|---|---|---|
-| defaults | 0.60 | 0.60 | `<x>/24` | `<x>/24` |
-| tuned | `<v>` | `<v>` | `<x>/24` | `<x>/24` |
+**Full pipeline** (140-word chunks, MIN_SIM 0.60, IMG_MIN_SIM 0.60, real LLM answers):
+
+| gating | retrieval | image |
+|---|---|---|
+| 24/24 | 17/17 | 17/24 |
+
+Image results in detail: all **8/8** questions with a known diagram get the right one (bell, rubber band,
+vocal cords, instruments, compression/rarefaction twice, reflection twice), all **7/7** refusals get no
+picture, and 2 of 9 general questions correctly get none. The other 7 general questions get a *related*
+diagram where the golden set expects none (for example the compression/rarefaction wave for "What is
+the amplitude of a sound wave?", the reflection diagram for reverberation). None of these is a wrong
+topic, but they lower precision; raising IMG_MIN_SIM is the next tuning step (see section 8).
 
 Edge cases (all covered by `pytest`): .txt renamed to .pdf → 400 · scanned PDF → 422, nothing stored ·
 oversized → 413 · same PDF twice → same topicId · unknown/hostile topicId → 404/400 ·
@@ -243,5 +274,8 @@ server restart → old topicId still works.
   questions can slow down. Each provider can be swapped by changing one function in `llm.py`.
 - Only English questions were tested; other languages are untested.
 - Diagram set is fixed (6 images for Sound); a new chapter needs its own `images.json`.
+- Image precision: general questions sometimes get a related diagram the golden set doesn't expect (7 of 24).
+  Next: log the image score per question in `eval.py` and raise IMG_MIN_SIM until those drop out while the
+  8 diagram questions keep theirs.
 - The 2-column sort is a heuristic tuned for this layout; unusual layouts may need adjustment.
 - Next: hybrid BM25 + embedding search, answer verification, streaming responses, Dockerfile.
